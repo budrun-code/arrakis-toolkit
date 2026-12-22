@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""Check staged public content. Never print a match or a file name."""
+import html
+import os
+import re
+import subprocess
+import sys
+from urllib.parse import unquote
+
+def git(*args):
+    return subprocess.check_output(['git', *args])
+
+def flags(data):
+    s = unquote(html.unescape(data.decode('utf8', 'ignore'))).lower()
+    s = s.replace('\\/', '/')
+    problems = set()
+    for host in re.findall(r'(?<![\w.-])([\w.-]+\.github\.io)\b', s):
+        if host != 'budrun-code.github.io':
+            problems.add('unexpected Pages account')
+    for owner in re.findall(r'\b(?:github\.com|raw\.githubusercontent\.com)[/:]([\w.-]+)', s):
+        if owner != 'budrun-code':
+            problems.add('unexpected GitHub account')
+    if re.search(r'[\w.%+-]+@[\w.-]+\.[a-z]{2,}\b', s):
+        problems.add('email address')
+    if re.search(r'(?<!\w)@[a-z0-9][a-z0-9-]{0,38}\b(?![\w-])', re.sub(r'@(media|keyframes|supports|font-face|import|layer|container|page|charset|budrun-code|budrun)\b','',s)):
+        problems.add('unexpected account mention')
+    if re.search(r'(?i)(?:[a-z]:[\\/]+users[\\/]|/(?:home|users)/)[^/\\\s]+', s):
+        problems.add('local user path')
+    for host in re.findall(r'https?://([^/\s\x22\x27<>]+)', s):
+        if host not in {'budrun-code.github.io','awakening.wiki','www.method.gg','www.w3.org','github.com','raw.githubusercontent.com'}:
+            problems.add('unapproved external domain')
+    return problems
+
+def main():
+    issues = set()
+    if os.getenv('GITHUB_ACTIONS') != 'true':
+        for role in ('GIT_AUTHOR_IDENT','GIT_COMMITTER_IDENT'):
+            ident = subprocess.run(['git','var',role], capture_output=True).stdout
+            if not re.match(rb'^(?:budrun|budrun-code) <(?:[0-9]+[+])?budrun-code@users[.]noreply[.]github[.]com>', ident, re.I):
+                issues.add('local commit identity')
+    for record in git('ls-files','--stage','-z').split(b'\0'):
+        if not record:
+            continue
+        meta, path = record.split(b'\t',1)
+        oid = meta.split()[1].decode()
+        data = git('cat-file','blob',oid)
+        issues.update(flags(path))
+        if path.lower().endswith((b'.png',b'.webp',b'.jpg',b'.jpeg')):
+            if any(x in data for x in (b'EXIF', b'Exif', b'XMP ', b'iTXt', b'tEXt', b'zTXt')):
+                issues.add('image metadata requires review')
+        elif path.endswith((b'.html', b'.css', b'.md', b'.js', b'.svg', b'.txt', b'.json', b'.yml', b'.yaml')) or path == b'.githooks/pre-commit':
+            issues.update(flags(data))
+        else:
+            issues.add('unreviewed file type')
+    if issues:
+        print('Privacy review required. Check locally for ' + ', '.join(sorted(issues)) + '.')
+        return 1
+    print('Public content checks passed.')
+    return 0
+
+if __name__ == '__main__':
+    sys.exit(main())
